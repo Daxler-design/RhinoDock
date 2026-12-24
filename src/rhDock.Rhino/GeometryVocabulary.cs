@@ -72,9 +72,9 @@ public static class GeometryVocabulary
     /// <summary>Preview Style family: which size controls apply to a geometry value.</summary>
     public static string? Family(object leaf) => leaf switch
     {
-        Curve or Line or Polyline => "curve",
+        Curve or Line or Polyline or Arc or Circle or Rectangle3d => "curve",
         Point3d or global::Rhino.Geometry.Point or PointCloud => "point",
-        Brep or Surface or Mesh or SubD => "surface",
+        Brep or Surface or Mesh or SubD or Box or BoundingBox => "surface",
         GeometryBase => "other",
         _ => leaf.GetType().GetMethod("toRhinoMesh", Type.EmptyTypes)?.ReturnType == typeof(Mesh) ? "surface" : null
     };

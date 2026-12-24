@@ -14,19 +14,8 @@ One .NET 8 C# repository for Rhino 8 Scripts loaded by rhDock; it may contain se
 
 ## Script contract
 
-- rhDock compiles repository `.cs` files with Roslyn and reads DLL `<Reference>` entries with `HintPath` from `MyProject.csproj`. It does not run MSBuild, restore NuGet, or read the project's nullable setting. Use explicit `using` directives and `#nullable enable`. Write C# 11, the version Rhino 8's compiler supports: no collection expressions (`[]`, `[a, b]`) or primary constructors on classes. The `.csproj` pins `LangVersion` 11 so `dotnet build` reports the same errors.
-- A Script is a public class in `Components/` with a public instance `Run(...)`. Optional `public const string` fields: `Name` (panel label), `Category` (tag/list ordering), and `Description`.
-- Plain parameters are inputs; `ref`/`out` are outputs. Default values make inputs optional; put optional parameters last. Lists/arrays pass whole in one call, without host iteration.
-- Panel inputs support `int`, `double`, `string`, `bool`, and their lists/arrays; `System.Drawing.Color` and `Rhino.Display.Color4f` inputs use a color picker and support single values or lists. Geometry inputs support `GeometryBase` and its public subclasses, plus `Point3d`; they pick linked Rhino objects and update when those objects change.
-- `ComponentIndex` inputs pick Sub-object vertices, edges, or faces using Ctrl/Cmd+Shift-click or the prompt. They carry type/index only; obtain topology from separately picked geometry and validate indices.
-- An input type the panel cannot edit may get an Edit button from an enabled rhDock Extension that registered an editor for it. Declare plain .NET or RhinoCommon types (for example `DateTime`); never reference Extension code.
-- Geometry outputs support Preview/Bake; primitive outputs support tables. String output `Info` appears in the Console. Mesh vertex colors display when Preview color is Default.
-
-## Execution
-
-- Ordinary Run creates an instance and invokes `Run(...)` once. Auto reruns after input changes. Work inside a call blocks Rhino until it returns.
-- `ref bool Done` declares a Solver Script: one instance across Frames, ending on Done, pause, error, or unchanged outputs (excluding Info). Controls provide Solve, Pause, Step, Reset, and frame rate; Auto restarts after input changes.
-- Reset, input changes, reload, and Script switches discard the Solver instance. Static fields survive Reset within a compiled generation; rhDock does not reset them.
+- The Script contract (Ports, supported types, C# version), Preview conventions such as Item Colors, Bake and Solver Scripts are in the rhDock guide: the `rhdock_guide` tool of the `rhdock` MCP server, or `rhdock guide` on the command line. Read it before writing or changing a Script.
+- Run and check Scripts through the `rhdock` MCP tools: `rhdock_state`, `rhdock_run`, `rhdock_outputs` and `get_viewport_image`.
 
 ## Workspace and debugging
 

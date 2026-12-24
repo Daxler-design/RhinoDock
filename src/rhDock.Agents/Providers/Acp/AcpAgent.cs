@@ -91,7 +91,7 @@ public sealed partial class AcpAgent(string name, string executable, IReadOnlyLi
     public async Task<string?> ForkAsync(string repository, string sessionId)
     {
         if (!canFork) return null;
-        var result = await Rpc.Request("session/fork", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = new JsonArray() }, TimeSpan.FromMinutes(2));
+        var result = await Rpc.Request("session/fork", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = AgentProcess.HostMcp?.AcpServers() ?? new JsonArray() }, TimeSpan.FromMinutes(2));
         var id = Str(result, "sessionId")!;
         Remember(sessions.GetOrAdd(id, _ => new Session()), result);
         return id;
@@ -102,7 +102,7 @@ public sealed partial class AcpAgent(string name, string executable, IReadOnlyLi
         if (!canLoad) throw new NotSupportedException($"{name} cannot reopen conversations.");
         var session = sessions.GetOrAdd(sessionId, _ => new Session());
         session.Replaying = true;
-        try { Remember(session, await Rpc.Request("session/load", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = new JsonArray() }, TimeSpan.FromMinutes(2))); }
+        try { Remember(session, await Rpc.Request("session/load", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = AgentProcess.HostMcp?.AcpServers() ?? new JsonArray() }, TimeSpan.FromMinutes(2))); }
         finally { Flush(sessionId, session); session.Replaying = false; }
     }
 
@@ -206,7 +206,7 @@ public sealed partial class AcpAgent(string name, string executable, IReadOnlyLi
 
     private async Task<string> NewSession(string repository)
     {
-        var result = await Rpc.Request("session/new", new JsonObject { ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = new JsonArray() }, TimeSpan.FromMinutes(2));
+        var result = await Rpc.Request("session/new", new JsonObject { ["cwd"] = AgentProcess.RealPath(repository), ["mcpServers"] = AgentProcess.HostMcp?.AcpServers() ?? new JsonArray() }, TimeSpan.FromMinutes(2));
         var id = Str(result, "sessionId")!;
         Remember(sessions.GetOrAdd(id, _ => new Session()), result);
         return id;

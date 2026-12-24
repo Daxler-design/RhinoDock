@@ -14,4 +14,8 @@ External agents use their own authentication, configuration, tools, and permissi
 
 The optional development mirror can operate the active Rhino document. Keep it bound to loopback and do not expose it to a network. Logs and saved Workspace data may contain file paths, prompts, diagnostics, or project values; sanitize them before sharing.
 
-The optional rhDockConnect switch enables authenticated Rhino document and Script tool access for the entire Rhino process, shared by chats, harnesses and external clients running as the same user. It authorizes reads and writes independently of harness permission modes: the bridge does not enforce a harness's Plan mode against direct write requests. Disable it from any Connected row to revoke every client. Document/repository changes invalidate pending targets without ending the grant; chat or panel closure does not revoke access. Exiting Rhino ends it, and the next process starts disabled. PID selects an instance; a private bearer token authenticates requests. This is not an OS sandbox for untrusted code.
+Rhino enables rhDock tools at startup. Authenticated clients running as your user can read and modify the active document. This access is shared across chats and survives panel closure and document changes. Rhino tools can run without a separate approval prompt, including in Plan mode.
+
+To disable access for all clients of this Rhino instance, click **X** beside **rhDock · Instance connected** in the Agent tab. Choose **rhDockConnect** from the slash menu to reconnect. Restarting Rhino enables access again.
+
+Startup also registers the MCP server with supported installed agents. Set `RHDOCK_NO_AUTO_INSTALL=1` before starting Rhino to skip registration. Existing entries and the instance access setting are independent of this option.

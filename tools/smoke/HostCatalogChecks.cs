@@ -5,7 +5,7 @@ internal static class HostCatalogChecks
 {
     // External tool contract of RhinoAI 46756c0, compiled for R8, independent of rhDock's dispatcher.
     private static readonly string[] Rhino8 = ["close_doc", "g1_apply_graph", "g1_clear_canvas", "g1_connect", "g1_connect_many", "g1_delete_component", "g1_describe_component", "g1_get_canvas_graph", "g1_place_component", "g1_place_slider", "g1_search_components", "g1_solve_graph", "g1_start", "get_commands", "get_context", "get_selection", "get_viewport_image", "list_objects", "open_doc", "run_command", "run_csharp", "run_python", "save_doc", "set_camera", "set_layer_material", "set_selection", "zoom_to_layer", "zoom_to_object"];
-    private static readonly string[] Host = ["rhdock_state", "rhdock_scripts", "rhdock_select_script", "rhdock_set_input", "rhdock_set_picks", "rhdock_run", "rhdock_reload", "rhdock_outputs", "rhdock_preview", "rhdock_preview_all", "rhdock_set_layout", "rhdock_request_pick", "rhdock_bake", "rhdock_solve", "rhdock_rhino_type"];
+    private static readonly string[] Host = ["rhdock_state", "rhdock_open_repository", "rhdock_scripts", "rhdock_select_script", "rhdock_set_input", "rhdock_set_picks", "rhdock_run", "rhdock_reload", "rhdock_outputs", "rhdock_preview", "rhdock_preview_all", "rhdock_set_layout", "rhdock_request_pick", "rhdock_bake", "rhdock_solve", "rhdock_rhino_type", "cancel_command"];
 
     public static void Run(string plugin)
     {

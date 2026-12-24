@@ -116,7 +116,7 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
 
     /// <summary>The Preview Style the host draws with, defaults filled in, for panel glyphs and controls.</summary>
     internal record ResolvedPreviewStyle(string Color, bool Custom, int Weight, int Size, int Shading,
-        string FillColor, bool FillCustom, int EdgeOpacity);
+        string FillColor, bool FillCustom, int EdgeOpacity, bool WeightCustom = false);
 
     internal ResolvedPreviewStyle ResolvedStyle(string name, string? family, bool input)
     {
@@ -125,7 +125,7 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
         var edge = style?.Edges ?? new PreviewChannel(style?.Color, 100);
         var fill = style?.Fill ?? new PreviewChannel(style?.Color, style?.Shading ?? 30);
         return new(edge.Color ?? fallback, edge.Color is not null, style?.Weight ?? (family == "curve" ? 2 : 1), style?.Size ?? 5,
-            fill.Opacity, fill.Color ?? fallback, fill.Color is not null, edge.Opacity);
+            fill.Opacity, fill.Color ?? fallback, fill.Color is not null, edge.Opacity, style?.Weight is not null);
     }
 
     internal string? OutputFamily(string name)
@@ -209,7 +209,6 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
 
     public void Open(string folder)
     {
-        HostTools.TargetChanged();
         try
         {
             SaveNow();
@@ -761,12 +760,13 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
         { panel?.ShowError("Layout was not saved: " + ex.Message); }
     }
 
-    internal bool TrySetLayout(int expectedRev, SectionLayout inputs, SectionLayout outputs)
+    internal bool TrySetLayout(int? expectedRev, SectionLayout inputs, SectionLayout outputs)
     {
         if (session.Repository is not { } repository || session.Selected is not { } selected)
             throw new InvalidOperationException("Select a Script first.");
+        expectedRev ??= CurrentLayout()?.Rev ?? 0;
         var offBefore = GroupPreviewOff();
-        var accepted = ScriptLayoutStore.TryReplace(repository, selected.EntryFile, expectedRev, inputs, outputs, out var current);
+        var accepted = ScriptLayoutStore.TryReplace(repository, selected.EntryFile, expectedRev.Value, inputs, outputs, out var current);
         layout = current;
         var path = ScriptLayoutStore.PathFor(repository);
         layoutStamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
@@ -1017,12 +1017,22 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
         try
         {
             foreach (var (name, value) in selected)
-                foreach (var leaf in Leaves(value).Where(IsBakeable))
+            {
+                var colors = OutputGeometry.ItemColors(session.Outputs, name);
+                foreach (var (leaf, item) in OutputGeometry.Items(value).Where(entry => IsBakeable(entry.Leaf)))
                 {
-                    var id = AddGeometry(document, leaf);
+                    // Item Colors become object colors, so Bake keeps what the Preview shows; other objects take the layer color.
+                    var attributes = document.CreateDefaultAttributes();
+                    if (colors is not null && item < colors.Length && colors[item] is { } color)
+                    {
+                        attributes.ColorSource = ObjectColorSource.ColorFromObject;
+                        attributes.ObjectColor = System.Drawing.Color.FromArgb(255, color);
+                    }
+                    var id = AddGeometry(document, leaf, attributes);
                     if (id == Guid.Empty) throw new InvalidOperationException("Could not Bake " + name + ".");
                     count++;
                 }
+            }
             panel?.ShowMessage($"Baked {count} object(s). Undo with Rhino Undo.");
         }
         catch (Exception ex) { panel?.ShowError("Bake error: " + ex.Message); }
@@ -1380,8 +1390,10 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
             {
                 if (!outputPreviewAll || hiddenPreview.Contains(name) || groupOff.Contains("o:" + name)) continue;
                 var family = OutputFamily(name);
-                foreach (var leaf in Leaves(value))
-                    AddPreview(items, leaf, ResolvedStyle(name, family == "mixed" ? GeometryVocabulary.Family(leaf) : family, false));
+                var colors = OutputGeometry.ItemColors(session.Outputs, name);
+                foreach (var (leaf, item) in OutputGeometry.Items(value))
+                    AddPreview(items, leaf, ResolvedStyle(name, family == "mixed" ? GeometryVocabulary.Family(leaf) : family, false),
+                        itemColor: colors is not null && item < colors.Length ? colors[item] : null);
             }
         var previous = conduit.Preview;
         conduit.Preview = new(items);
@@ -1389,67 +1401,44 @@ internal sealed partial class SingleScriptHost : IReloadable, IDisposable
         document?.Views.Redraw();
     }
 
-    private static void AddPreview(List<PreviewItem> items, object leaf, ResolvedPreviewStyle style, Guid source = default, bool part = false)
+    private static void AddPreview(List<PreviewItem> items, object leaf, ResolvedPreviewStyle style, Guid source = default, bool part = false,
+        System.Drawing.Color? itemColor = null)
     {
-        var color = System.Drawing.Color.FromArgb((int)Math.Round(style.EdgeOpacity * 255.0 / 100), System.Drawing.ColorTranslator.FromHtml(style.Color));
-        object? geometry = leaf switch
-        {
-            Mesh mesh => mesh.DuplicateMesh(),
-            Surface surface => surface.ToBrep(),
-            global::Rhino.Geometry.Point point => point.Location,
-            Line line => new LineCurve(line),
-            Polyline polyline => new PolylineCurve(polyline),
-            GeometryBase geometryBase => geometryBase.Duplicate(),
-            Point3d point => point,
-            _ => leaf.GetType().GetMethod("toRhinoMesh", Type.EmptyTypes)?.Invoke(leaf, null) is Mesh converted ? converted.DuplicateMesh() : null
-        };
-        if (geometry is not null) items.Add(new(geometry, color, style.Weight, style.Size, style.Shading, source, style.FillCustom, part,
-            System.Drawing.ColorTranslator.FromHtml(style.FillColor)));
+        if (OutputGeometry.Copy(leaf) is not { } geometry) return;
+        // An Item Color replaces the default edge and fill colors; a color the user chose in the Preview Style still wins.
+        var edge = !style.Custom && itemColor is { } ownEdge ? ownEdge : System.Drawing.ColorTranslator.FromHtml(style.Color);
+        var fill = !style.FillCustom && itemColor is { } ownFill ? ownFill : System.Drawing.ColorTranslator.FromHtml(style.FillColor);
+        var color = System.Drawing.Color.FromArgb((int)Math.Round(style.EdgeOpacity * edge.A / 100.0), edge);
+        var shading = (int)Math.Round(style.Shading * fill.A / 255.0);
+        // A mesh that brings its own colors hides its wires unless the user set a weight: dense wires cover thin colored meshes.
+        var ownColors = itemColor is not null
+            || !style.FillCustom && geometry is Mesh { VertexColors.Count: > 0 } painted && painted.VertexColors.Count == painted.Vertices.Count;
+        var weight = geometry is Mesh && ownColors && !style.WeightCustom ? 0 : style.Weight;
+        items.Add(new(geometry, color, weight, style.Size, shading, source, style.FillCustom, part, System.Drawing.Color.FromArgb(255, fill)));
     }
 
-    private static IEnumerable<object> Leaves(object? value)
-    {
-        if (value is null) yield break;
-        if (value is IEnumerable sequence && value is not string && value is not GeometryBase && value is not Polyline)
-        {
-            foreach (var item in sequence)
-                foreach (var leaf in Leaves(item)) yield return leaf;
-        }
-        else yield return value;
-    }
+    private static IEnumerable<object> Leaves(object? value) => OutputGeometry.Leaves(value);
 
     private static bool IsBakeable(object leaf) => leaf is Mesh or Brep or Surface or Curve or SubD or TextDot
-        or global::Rhino.Geometry.Point or Point3d or Line or Polyline
+        or global::Rhino.Geometry.Point or Point3d or Line or Polyline or Arc or Circle or Rectangle3d or Box or BoundingBox
         || leaf.GetType().GetMethod("toRhinoMesh", Type.EmptyTypes)?.ReturnType == typeof(Mesh);
 
-    private static bool IsPreviewable(object leaf) => leaf is GeometryBase or Point3d or Line or Polyline
-        || leaf.GetType().GetMethod("toRhinoMesh", Type.EmptyTypes)?.ReturnType == typeof(Mesh);
+    private static bool IsPreviewable(object leaf) => OutputGeometry.IsDrawable(leaf);
 
-    private static Guid AddGeometry(RhinoDoc doc, object leaf) => leaf switch
+    /// <summary>Adds the same geometry the Preview draws, with the given attributes.</summary>
+    private static Guid AddGeometry(RhinoDoc doc, object leaf, ObjectAttributes attributes)
     {
-        Mesh mesh => doc.Objects.AddMesh(mesh),
-        Surface surface => AddSurface(doc, surface),
-        Brep brep => doc.Objects.AddBrep(brep),
-        Curve curve => doc.Objects.AddCurve(curve),
-        SubD subd => doc.Objects.AddSubD(subd),
-        TextDot dot => doc.Objects.AddTextDot(dot),
-        global::Rhino.Geometry.Point point => doc.Objects.AddPoint(point.Location),
-        Point3d point => doc.Objects.AddPoint(point),
-        Line line => doc.Objects.AddLine(line),
-        Polyline polyline => doc.Objects.AddPolyline(polyline),
-        _ => AddConvertedMesh(doc, leaf)
-    };
-
-    private static Guid AddSurface(RhinoDoc doc, Surface surface)
-    {
-        using var brep = surface.ToBrep();
-        return doc.Objects.AddBrep(brep);
-    }
-
-    private static Guid AddConvertedMesh(RhinoDoc doc, object value)
-    {
-        if (value.GetType().GetMethod("toRhinoMesh", Type.EmptyTypes)?.Invoke(value, null) is not Mesh mesh) return Guid.Empty;
-        using (mesh) return doc.Objects.AddMesh(mesh);
+        var copy = OutputGeometry.Copy(leaf);
+        try
+        {
+            return copy switch
+            {
+                Point3d point => doc.Objects.AddPoint(point, attributes),
+                GeometryBase geometry => doc.Objects.Add(geometry, attributes),
+                _ => Guid.Empty
+            };
+        }
+        finally { (copy as IDisposable)?.Dispose(); }
     }
 
     public void Dispose()

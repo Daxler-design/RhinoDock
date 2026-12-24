@@ -27,6 +27,8 @@ internal sealed partial class AgentHost
         AgentHost[] closing;
         lock (hostsGate) { closing = [.. hosts]; hosts.Clear(); current = null; }
         foreach (var host in closing) host.Stop();
+        // Rhino is closing: end the stopped agents' trees now rather than after their grace period, so none outlives Rhino.
+        AgentProcess.StopAll();
     }
 
     private static AgentHost[] OpenHosts() { lock (hostsGate) return [.. hosts]; }
@@ -423,7 +425,7 @@ internal sealed partial class AgentHost
         {
             var before = RepositoryCheckpoint.Capture(prompt.Repository);
             lock (gate) checkpoints["item:" + item.Id] = before;
-            await h.SteerAsync(prompt.Repository, id, WithHostTools(prompt.Prompt) with { Mode = mode });
+            await h.SteerAsync(prompt.Repository, id, prompt.Prompt with { Mode = mode });
         });
         Changed();
     }
@@ -479,7 +481,7 @@ internal sealed partial class AgentHost
                 if (nativeMode is not null) await agent.SetOptionAsync(prompt.Repository, id, "mode", nativeMode);
                 var sending = prompt.Prompt;
                 lock (gate) if (created && side is { Context.Length: > 0 } seed && !forked) sending = sending with { Context = [("side-context", seed.Context), .. sending.Context] };
-                result = await agent.PromptAsync(prompt.Repository, id, WithHostTools(sending) with { Mode = sendingMode });
+                result = await agent.PromptAsync(prompt.Repository, id, sending with { Mode = sendingMode });
             }
             finally { lock (gate) { elapsedMs = timer.Elapsed.TotalMilliseconds; item.ElapsedMs = elapsedMs; permission = null; question = null; permissions.Clear(); questions.Clear(); } }
             bool shown;
@@ -1031,7 +1033,8 @@ internal sealed partial class AgentHost
                 case PermissionAsked request:
                     // A file inside the Loaded Repository reads relative to it on the card, whichever agent asks.
                     var shown = Relative(request.Title) is { } relative ? request with { Title = relative } : request;
-                    if (shown.Kind is "Read" or "Search" or "Think" || mode == "all" || mode == "edits" && shown.Kind is "Edit" or "Delete" or "Move") allow = "AllowOnce";
+                    // rhDock's own Rhino tools never need a card: the user already chose to work with this agent in Rhino.
+                    if (HostMcpServer.Owns(request.Title) || shown.Kind is "Read" or "Search" or "Think" || mode == "all" || mode == "edits" && shown.Kind is "Edit" or "Delete" or "Move") allow = "AllowOnce";
                     else if (permission is null) permission = shown;
                     else permissions.Add(shown);
                     break;

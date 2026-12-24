@@ -8,13 +8,14 @@ public sealed class RhinoDockPlugin : PlugIn
 {
     public static RhinoDockPlugin? Instance { get; private set; }
     public RhinoDockPlugin() => Instance = this;
+    // Loaded with Rhino, so MCP clients and the CLI find this instance without opening the panel first.
+    public override PlugInLoadTime LoadTime => PlugInLoadTime.AtStartup;
 
     protected override LoadReturnCode OnLoad(ref string errorMessage)
     {
         HostTools.Initialize();
+        AgentHost.EnableHostConnection();
         DocumentSaveDiagnostics.Start();
-        global::Rhino.RhinoDoc.ActiveDocumentChanged += OnActiveDocumentChanged;
-        global::Rhino.RhinoDoc.CloseDocument += OnCloseDocument;
         HostLog.Write($"start pid={Environment.ProcessId} version={typeof(RhinoDockPlugin).Assembly.GetName().Version}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => HostLog.Fatal(e.ExceptionObject);
         global::Rhino.UI.Panels.RegisterPanel(this, typeof(SingleScriptPanel), "rhDock",
@@ -30,18 +31,10 @@ public sealed class RhinoDockPlugin : PlugIn
         return LoadReturnCode.Success;
     }
 
-    private static void OnActiveDocumentChanged(object? sender, global::Rhino.DocumentEventArgs e) => HostTools.TargetChanged();
-
-    private static void OnCloseDocument(object? sender, global::Rhino.DocumentEventArgs e)
-    {
-        HostTools.TargetChanged();
-    }
 
     protected override void OnShutdown()
     {
         DocumentSaveDiagnostics.Stop();
-        global::Rhino.RhinoDoc.ActiveDocumentChanged -= OnActiveDocumentChanged;
-        global::Rhino.RhinoDoc.CloseDocument -= OnCloseDocument;
         MirrorServer.Stop();
         Extensions.ExtensionHost.Shutdown();
         AgentHost.Shutdown();

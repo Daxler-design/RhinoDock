@@ -39,7 +39,11 @@ public sealed partial class Pi(string name, string executable, Action<string> lo
         {
             if (lines is { Running: true } && this.repository == repository && info is not null) return info;
             lines?.Dispose();
-            var process = AgentProcess.Launch(executable, ["--mode", "rpc"], AgentProcess.RealPath(repository), AgentProcess.ExtendedPath(), log);
+            // Pi reads MCP servers only from its mcp.json, so rhDock adds (or replaces) its entry there before starting it.
+            if (AgentProcess.HostMcp is { } mcp)
+                AgentProcess.Capture(executable, ["mcp", "add", HostMcpServer.Name, "--", mcp.Command, .. mcp.Args], AgentProcess.RealPath(repository), TimeSpan.FromSeconds(30));
+            var process = AgentProcess.Launch(executable, ["--mode", "rpc"], AgentProcess.RealPath(repository), AgentProcess.ExtendedPath(), log,
+                AgentProcess.HostMcp?.Env);
             var started = new JsonLines(process, log);
             started.Received += Handle;
             started.Exited += () =>

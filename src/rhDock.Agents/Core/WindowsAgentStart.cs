@@ -22,6 +22,7 @@ internal static class WindowsAgentStart
         var initialized = false;
         var created = false;
         ProcessInfo native = default;
+        JobHandle? job = null;
         Process? process = null;
         StreamWriter? input = null;
         StreamReader? output = null, error = null;
@@ -64,14 +65,15 @@ internal static class WindowsAgentStart
                 0x00080000 | 0x00000400 | 0x08000000 | 0x00000004,
                 environment, info.WorkingDirectory, ref startup, out native));
             created = true;
+            job = Contain(native.Process);
             process = Process.GetProcessById(native.Id);
             _ = process.SafeHandle; // Keep a process handle before resuming, including for very short-lived commands.
             input = new StreamWriter(new FileStream(inputWrite, FileAccess.Write, 4096, false), info.StandardInputEncoding!, 4096);
             output = new StreamReader(new FileStream(outputRead, FileAccess.Read, 4096, false), info.StandardOutputEncoding!, true, 4096);
             error = new StreamReader(new FileStream(errorRead, FileAccess.Read, 4096, false), info.StandardErrorEncoding!, true, 4096);
             if (ResumeThread(native.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
-            var result = new AgentChild(process, input, output, error);
-            process = null; input = null; output = null; error = null;
+            var result = new AgentChild(process, input, output, error, job);
+            process = null; input = null; output = null; error = null; job = null;
             inputWrite = null; outputRead = null; errorRead = null; // Ownership transferred to streams.
             return result;
         }
@@ -82,7 +84,7 @@ internal static class WindowsAgentStart
         }
         finally
         {
-            input?.Dispose(); output?.Dispose(); error?.Dispose(); process?.Dispose();
+            input?.Dispose(); output?.Dispose(); error?.Dispose(); process?.Dispose(); job?.Dispose();
             inputRead?.Dispose(); inputWrite?.Dispose(); outputRead?.Dispose(); outputWrite?.Dispose(); errorRead?.Dispose(); errorWrite?.Dispose();
             if (created) { CloseHandle(native.Thread); CloseHandle(native.Process); }
             if (initialized) DeleteProcThreadAttributeList(attributes);
@@ -90,6 +92,27 @@ internal static class WindowsAgentStart
             if (handles != IntPtr.Zero) Marshal.FreeHGlobal(handles);
             if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
         }
+    }
+
+    // A job that ends every process in it when its last handle closes, so the agent tree ends with its AgentChild or with the host, even
+    // when the host exits without stopping the agent. Children join it before they run. Explicit breakaway stays allowed, so a tool
+    // that asks for it still starts. Without a job (CreateJobObject or assignment refused) the caller falls back to a tree walk.
+    private static JobHandle? Contain(IntPtr process)
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        var limits = new ExtendedLimitInformation { Basic = new BasicLimitInformation { LimitFlags = 0x2000 | 0x800 } }; // KILL_ON_JOB_CLOSE | BREAKAWAY_OK
+        if (!job.IsInvalid && SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimitInformation>()) && AssignProcessToJobObject(job, process))
+            return job;
+        job.Dispose();
+        return null;
+    }
+
+    /// <summary>Ends every process in the job; false when it could not.</summary>
+    public static bool Terminate(System.Runtime.InteropServices.SafeHandle job) => !job.IsClosed && TerminateJobObject(job, 1);
+
+    internal sealed class JobHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
+    {
+        protected override bool ReleaseHandle() => CloseHandle(handle);
     }
 
     // Match Windows argv quoting: double trailing backslashes and backslashes preceding quotes.
@@ -119,6 +142,20 @@ internal static class WindowsAgentStart
     }
     [StructLayout(LayoutKind.Sequential)] private struct StartupInfoEx { public StartupInfo Info; public IntPtr Attributes; }
     [StructLayout(LayoutKind.Sequential)] private struct ProcessInfo { public IntPtr Process, Thread; public int Id, ThreadId; }
+    [StructLayout(LayoutKind.Sequential)] private struct BasicLimitInformation
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit; public uint LimitFlags;
+        public nuint MinimumWorkingSetSize, MaximumWorkingSetSize; public uint ActiveProcessLimit; public nuint Affinity; public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct ExtendedLimitInformation
+    {
+        public BasicLimitInformation Basic; public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern JobHandle CreateJobObject(IntPtr security, string? name);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetInformationJobObject(JobHandle job, int type, ref ExtendedLimitInformation information, int size);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AssignProcessToJobObject(JobHandle job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool TerminateJobObject(System.Runtime.InteropServices.SafeHandle job, uint code);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes security, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetHandleInformation(SafeFileHandle handle, uint mask, uint flags);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref nuint size);

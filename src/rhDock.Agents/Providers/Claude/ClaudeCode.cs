@@ -277,6 +277,8 @@ public sealed partial class ClaudeCode(string executable, Action<string> log) : 
                 "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--include-partial-messages", "--replay-user-messages",
                 "--permission-prompt-tool", "stdio", "--setting-sources=user,project,local", "--permission-mode", PermissionMode(conversation?.Mode),
             };
+            // rhDock's own Rhino tools run without a permission card in every mode.
+            if (AgentProcess.HostMcp is { } mcp) args.AddRange(["--mcp-config", mcp.ClaudeConfig(), "--allowedTools", "mcp__" + HostMcpServer.Name]);
             if (choice.Model is { } model && model != "default") args.AddRange(["--model", model]);
             if (choice.Effort is { } effort) args.AddRange(["--effort", effort]);
             if (conversation?.ForkOf is { } parent) args.AddRange(["--resume", parent, "--fork-session", "--session-id", sessionId]);

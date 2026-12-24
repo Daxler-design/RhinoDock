@@ -52,7 +52,7 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         try
         {
             if (lines is { Running: true } && rpc is not null && info is not null) return info;
-            var process = AgentProcess.Launch(executable, ["app-server"], AgentProcess.RealPath(repository), AgentProcess.ExtendedPath(), log);
+            var process = AgentProcess.Launch(executable, [.. AgentProcess.HostMcp?.CodexOverrides() ?? [], "app-server"], AgentProcess.RealPath(repository), AgentProcess.ExtendedPath(), log);
             var started = new JsonLines(process, log);
             var client = new JsonRpc(started, tagged: false) { OnNotification = Handle, OnRequest = Ask };
             started.Exited += () =>
@@ -90,7 +90,7 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         if (choice.Model is { } model) parameters["model"] = model;
         var result = await Rpc.Request("thread/start", parameters);
         var id = Str(Obj(result, "thread"), "id")!;
-        threads[id] = new Conversation { Choice = choice with { Model = choice.Model ?? Str(result, "model"), Effort = choice.Effort ?? Str(result, "reasoningEffort") } };
+        threads[id] = new Conversation { Choice = choice with { Model = Usable(choice.Model ?? Str(result, "model")), Effort = choice.Effort ?? Str(result, "reasoningEffort") } };
         return id;
     }
 
@@ -104,7 +104,7 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         parameters["excludeTurns"] = true;
         var result = await Rpc.Request("thread/fork", parameters);
         var id = Str(Obj(result, "thread"), "id")!;
-        threads[id] = new Conversation { Choice = new(Str(result, "model"), Str(result, "reasoningEffort")) };
+        threads[id] = new Conversation { Choice = new(Usable(Str(result, "model")), Str(result, "reasoningEffort")) };
         return id;
     }
 
@@ -113,7 +113,7 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         var thread = threads.GetOrAdd(sessionId, _ => new Conversation());
         // Resuming subscribes this client to the thread's events; turns come page by page.
         var opened = await Rpc.Request("thread/resume", new JsonObject { ["threadId"] = sessionId, ["excludeTurns"] = true, ["approvalsReviewer"] = "user" });
-        lock (gate) if (thread.Choice.Model is null) thread.Choice = new(Str(opened, "model"), Str(opened, "reasoningEffort"));
+        lock (gate) if (thread.Choice.Model is null) thread.Choice = new(Usable(Str(opened, "model")), Str(opened, "reasoningEffort"));
         string? cursor = null;
         var turns = new List<JsonElement>();
         do
@@ -141,12 +141,13 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         if (prompt.Compact) await Rpc.Request("thread/compact/start", new JsonObject { ["threadId"] = sessionId });
         else
         {
-            var parameters = Policy(prompt.Mode, forThread: false, network: prompt.Context.Any(c => c.Name == "host-tools"));
+            // Network stays on so the rhdock CLI can reach Rhino on loopback from the sandbox too.
+            var parameters = Policy(prompt.Mode, forThread: false, network: true);
             parameters["threadId"] = sessionId;
             parameters["input"] = Input(prompt, repository);
             Choice choice;
             lock (gate) choice = thread.Choice;
-            if (choice.Model is { } model) parameters["model"] = model;
+            if (Usable(choice.Model) is { } model) parameters["model"] = model;
             if (choice.Effort is { } effort) parameters["effort"] = effort;
             parameters["collaborationMode"] = new JsonObject
             {
@@ -232,6 +233,13 @@ public sealed partial class Codex(string executable, Action<string> log) : IAgen
         await Rpc.Request("thread/name/set", new JsonObject { ["threadId"] = sessionId, ["name"] = title });
         return title;
     }
+
+    /// <summary>
+    /// The model to send: the given one when this account offers it, else the default the picker shows. A config.toml model the
+    /// account cannot use (Codex starts the thread with it anyway) would otherwise fail every turn while the picker names another.
+    /// </summary>
+    private string? Usable(string? id) =>
+        models.Length == 0 || models.Any(m => m.Id == id) ? id : (models.FirstOrDefault(m => m.Default) ?? models[0]).Id;
 
     public async Task<AgentCatalog> CatalogAsync(string repository, string? sessionId)
     {

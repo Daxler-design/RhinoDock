@@ -17,6 +17,7 @@ internal sealed partial class SingleScriptHost
     internal object ToolState() => new
     {
         pid = Environment.ProcessId, document = document?.RuntimeSerialNumber, repository = session.Repository,
+        notice = session.Repository is null ? "No repository is open. Call rhdock_open_repository with a Working Repository folder." : null,
         revision, script = session.Selected?.EntryFile, auto = Auto, running, solve = Solve,
         status = session.Dirty ? "pending" : session.Result.Status, error = session.Result.Error,
         diagnostics = session.Result.Log.Take(50).ToArray(),
@@ -47,9 +48,10 @@ internal sealed partial class SingleScriptHost
         return new { type = value?.GetType().FullName, value = Scalar(value) };
     }
 
-    internal void CheckToolRevision(int expected)
+    /// <summary>A mutation acts on the current Script; a revision, when an agent passes one, must still be current.</summary>
+    internal void CheckToolRevision(int? expected)
     {
-        if (revision != expected) throw new InvalidOperationException("The Script changed. Read rhdock_state before requesting another mutation.");
+        if (expected is { } rev && revision != rev) throw new InvalidOperationException("The Script changed. Read rhdock_state before requesting another mutation.");
         if (session.Selected is null) throw new InvalidOperationException("Select a Script first.");
     }
 
@@ -87,8 +89,22 @@ internal static class ScriptHostTools
     private static SingleScriptHost Host => SingleScriptHost.Current;
 
     [McpServerTool("rhdock_state", "Read rhDock State", true, false)]
-    [Description("Current Script, revision, inputs, picks, Run diagnostics and bounded output summaries. Read before a mutation; use the returned revision.")]
+    [Description("Current Script, revision, inputs, picks, Run diagnostics and bounded output summaries. Mutations act on the current Script; passing revision is optional.")]
     public static IToolResult State(RhinoDoc doc) => Success(Host.ToolState());
+
+    [McpServerTool("rhdock_open_repository", "Open Repository", false, false)]
+    [Description("Open a Working Repository folder as the panel's Open does: saves the current Workspace, loads the folder's Scripts and restores its last Workspace. Use it when rhdock_state has no repository, as in a Rhino the client just started.")]
+    public static IToolResult OpenRepository(RhinoDoc doc, string path)
+    {
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Environment.ExpandEnvironmentVariables(path)));
+        if (!Directory.Exists(folder)) throw new ArgumentException("Folder not found: " + folder);
+        Host.Open(folder);
+        // Open reports its own errors to the panel, so check the result here.
+        if (Host.Session.Repository is not { } opened
+            || !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(opened)), folder, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Could not open " + folder + ".");
+        return State(doc);
+    }
 
     [McpServerTool("rhdock_scripts", "List Scripts", true, false)]
     [Description("List discoverable Scripts and their declared Ports in the Loaded Repository.")]
@@ -96,9 +112,9 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_select_script", "Select Script", false, false)]
     [Description("Select one Script by repository-relative path. Clears stale outputs and returns the new revision.")]
-    public static IToolResult Select(RhinoDoc doc, string path, int revision)
+    public static IToolResult Select(RhinoDoc doc, string path, int? revision = null)
     {
-        if (Host.Revision != revision) throw new InvalidOperationException("Read fresh rhdock_state first.");
+        if (revision is { } rev && Host.Revision != rev) throw new InvalidOperationException("Read fresh rhdock_state first.");
         if (!Host.Session.Scripts.Any(s => s.EntryFile == path)) throw new ArgumentException("Script not found: " + path);
         Host.Select(path);
         return State(doc);
@@ -106,7 +122,7 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_set_input", "Set Script Input", false, false)]
     [Description("Set a scalar or list from JSON; null clears. Types must match the Port. Geometry uses rhdock_set_picks. Auto retains its existing user-selected behavior.")]
-    public static IToolResult SetInput(RhinoDoc doc, string name, JsonElement value, int revision)
+    public static IToolResult SetInput(RhinoDoc doc, string name, JsonElement value, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         var port = Host.Session.Selected!.Ports.FirstOrDefault(p => p.Name == name && !p.IsOutput) ?? throw new ArgumentException("Unknown input: " + name);
@@ -116,14 +132,14 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_set_picks", "Bind Rhino Objects", false, false)]
     [Description("Bind ordered existing Rhino object GUIDs to an input. Optional parallel components contain Type (ComponentIndexType name) and Index for sub-object Ports. Empty IDs clear the input.")]
-    public static IToolResult SetPicks(RhinoDoc doc, string name, string[] ids, int revision, SavedComponent[]? components = null)
+    public static IToolResult SetPicks(RhinoDoc doc, string name, string[] ids, int? revision = null, SavedComponent[]? components = null)
     {
         Host.CheckToolRevision(revision); Host.SetToolPicks(name, ids, components); return State(doc);
     }
 
     [McpServerTool("rhdock_run", "Run Script Once", false, true)]
     [Description("Run the active Script at most once; for a Solver Script, pause and execute one Frame. Returns actual status and diagnostics, not build-only success. Executes repository code.")]
-    public static IToolResult Run(RhinoDoc doc, int revision)
+    public static IToolResult Run(RhinoDoc doc, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         Host.Pause();
@@ -134,10 +150,10 @@ internal static class ScriptHostTools
     }
 
     [McpServerTool("rhdock_reload", "Reload Script Sources", false, true)]
-    [Description("Compile/reload saved sources through the normal host watcher path and invalidate old results. The next call must read rhdock_state to get the new revision. May execute Script initialization.")]
-    public static IToolResult Reload(RhinoDoc doc, int revision)
+    [Description("Compile/reload saved sources through the normal host watcher path and invalidate old results. May execute Script initialization.")]
+    public static IToolResult Reload(RhinoDoc doc, int? revision = null)
     {
-        if (Host.Revision != revision) throw new InvalidOperationException("Read fresh rhdock_state first.");
+        if (revision is { } rev && Host.Revision != rev) throw new InvalidOperationException("Read fresh rhdock_state first.");
         Host.ReloadForTools();
         return Host.Session.Result.Status == "compile_error"
             ? Failure(ToolError.Failed, ContentBlock.CreateJson(Host.ToolState()), Host.Session.Result.Error) : State(doc);
@@ -149,7 +165,7 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_preview", "Set Preview Visibility", false, false)]
     [Description("Set Preview visibility for an existing geometry input or current output.")]
-    public static IToolResult Preview(RhinoDoc doc, string name, bool visible, int revision)
+    public static IToolResult Preview(RhinoDoc doc, string name, bool visible, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         if (!Host.CanPreview(name) && Host.Picked(name) is null) throw new ArgumentException("No previewable value: " + name);
@@ -158,15 +174,15 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_preview_all", "Set Global Preview", false, false)]
     [Description("Hide or restore Script Previews: section is inputs, outputs, or all (default, both sections). Keeps individual and group eyes, output data, and Bake choices.")]
-    public static IToolResult PreviewAll(RhinoDoc doc, bool visible, int revision, string section = "all")
+    public static IToolResult PreviewAll(RhinoDoc doc, bool visible, int? revision = null, string section = "all")
     {
         Host.CheckToolRevision(revision);
         Host.SetPreviewAll(visible, section); return State(doc);
     }
 
     [McpServerTool("rhdock_set_layout", "Organize Script Panel", false, false)]
-    [Description("Replace the selected Script's Inputs/Outputs visual layout: create, rename, reorder or remove groups and reorder/move Ports. Each section has groups and ungrouped arrays. Each group has name, ports, and optional previewOff (true hides that group's Previews without changing child eyes). Use declared Port names from rhdock_state; omitted Ports appear Ungrouped. Does not change parameter names, values, Run order or list-item order. Pass layout.rev from fresh state as layoutRevision, or 0 when layout is absent. A stale layout revision is refused. Folding and Arrange are local window interactions, not saved layout.")]
-    public static IToolResult SetLayout(RhinoDoc doc, SectionLayout inputs, SectionLayout outputs, int layoutRevision, int revision)
+    [Description("Replace the selected Script's Inputs/Outputs visual layout: create, rename, reorder or remove groups and reorder/move Ports. Each section has groups and ungrouped arrays. Each group has name, ports, and optional previewOff (true hides that group's Previews without changing child eyes). Use declared Port names from rhdock_state; omitted Ports appear Ungrouped. Does not change parameter names, values, Run order or list-item order. layoutRevision is optional; when given, a stale one is refused. Folding and Arrange are local window interactions, not saved layout.")]
+    public static IToolResult SetLayout(RhinoDoc doc, SectionLayout inputs, SectionLayout outputs, int? layoutRevision = null, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         if (!Host.TrySetLayout(layoutRevision, inputs, outputs))
@@ -176,7 +192,7 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_request_pick", "Request User Geometry Pick", false, false)]
     [Description("Ask the user to pick geometry for the named input through rhDock's normal Rhino command. Waits for the pick command; cancelled picks are reported in resulting state.")]
-    public static IToolResult Pick(RhinoDoc doc, string name, int revision)
+    public static IToolResult Pick(RhinoDoc doc, string name, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         if (!Host.Session.Selected!.Ports.Any(p => !p.IsOutput && p.Name == name && SingleScriptHost.PortKind(p) == "pick")) throw new ArgumentException("Unknown geometry input.");
@@ -185,7 +201,7 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_bake", "Bake Current Outputs", false, true)]
     [Description("Bake named current successful geometry outputs into the bound document, using the host's explicit Undo record. Requires approval according to mode.")]
-    public static IToolResult Bake(RhinoDoc doc, string[] names, int revision)
+    public static IToolResult Bake(RhinoDoc doc, string[] names, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         if (names.Length == 0 || names.Any(name => !Host.CanBake(name))) throw new ArgumentException("Every named output must have current bakeable geometry.");
@@ -194,7 +210,7 @@ internal static class ScriptHostTools
 
     [McpServerTool("rhdock_solve", "Control Solve", false, true)]
     [Description("Explicit Solver control: play, pause, step or reset. Play executes repository code repeatedly until Done/pause. Use rhdock_run for one Frame.")]
-    public static IToolResult Solve(RhinoDoc doc, string action, int revision)
+    public static IToolResult Solve(RhinoDoc doc, string action, int? revision = null)
     {
         Host.CheckToolRevision(revision);
         if (!Host.Session.IsSolver) throw new ArgumentException("The selected Script is not a Solver Script.");

@@ -70,6 +70,12 @@ public sealed partial class OpenCode(string executable, Action<string> log, IRea
         log($"PATH={path}");
         var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         var env = new Dictionary<string, string>(environment ?? new Dictionary<string, string>()) { ["OPENCODE_SERVER_PASSWORD"] = password };
+        if (AgentProcess.HostMcp is { } mcp)
+        {
+            var config = System.Text.Json.Nodes.JsonNode.Parse(env.GetValueOrDefault("OPENCODE_CONFIG_CONTENT") ?? "{}")!.AsObject();
+            config["mcp"] = new System.Text.Json.Nodes.JsonObject { [HostMcpServer.Name] = mcp.OpenCodeEntry() };
+            env["OPENCODE_CONFIG_CONTENT"] = config.ToJsonString();
+        }
         var listening = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = AgentProcess.Launch(exe, ["serve", "--hostname", "127.0.0.1", "--port", FreePort().ToString()], repository, path, log, env);
         void OnOutput(string line)

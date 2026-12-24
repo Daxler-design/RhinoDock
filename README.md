@@ -10,13 +10,15 @@ RhinoDock is experimental software for Windows and macOS. See [known limitations
 
 - **Scripts.** Plain C# classes with a `Run(...)` method, kept in your own Working Repo. Inputs, enum dropdowns, and defaults come from the signature; geometry is picked in Rhino. Preview is transient, and Bake adds the result to the document with undo.
 - **Solvers.** A Script with a `Done` output runs frame by frame, with Solve, Pause, Step, and Reset.
-- **Agents.** Pick an installed coding agent (Claude Code, Codex, OpenCode, Pi, and more) in the Agent tab. It writes and edits your Scripts and Extensions while you watch the diffs. Connect rhDockConnect when you want it to inspect or operate the active Rhino document.
+- **Agents.** Pick an installed coding agent (Claude Code, Codex, OpenCode, Pi, and more) in the Agent tab. It writes and edits your Scripts and Extensions while you watch the diffs. Rhino tools are available at startup. See [agent access and permissions](docs/agent.md#safety).
 - **Extensions.** Add your own windows and Rhino behavior in C# and web pages that hot-reload like Scripts. The core stays small; you grow it.
 - **Workspaces.** Inputs, picks, and display settings are saved per Script and restored when you reopen.
 
 ## Install
 
-In Rhino, run `_PackageManager`, search for `rhdock`, and install it.
+In Rhino 8.31 or later using .NET 8, run `_PackageManager`, search for `rhdock`, and install it. Restart Rhino and run `RhinoDock` to open the panel. Follow [Getting started](docs/getting-started.md) to run your first Script.
+
+At startup, rhDock enables local read and write access to Rhino and registers its MCP server with supported installed agents. See [how to control access and registration](docs/agent.md#safety).
 
 ### Build from source
 

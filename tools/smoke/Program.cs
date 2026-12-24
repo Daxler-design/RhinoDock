@@ -53,6 +53,25 @@ if (args is ["--echo-agent"])
     return 0;
 }
 
+// Process-tree fixtures for AgentProcessTreeChecks: an ACP agent with a child, the child itself, and a host that is killed mid-run.
+if (args is ["--fake-acp-agent", var treeMode])
+{
+    AgentProcessTreeChecks.Agent(treeMode);
+    return 0;
+}
+
+if (args is ["--sleeper"])
+{
+    Thread.Sleep(Timeout.Infinite);
+    return 0;
+}
+
+if (args is ["--fake-agent-host", var treeFolder])
+{
+    await AgentProcessTreeChecks.Host(treeFolder);
+    return 0;
+}
+
 if (args is ["--ui-bridge"])
 {
     await SnapshotSenderChecks.Run();
@@ -89,6 +108,14 @@ if (args is ["--agents-offline"])
 {
     OfflineChecks.Run();
     AgentProtocolChecks.Run();
+    await AgentProcessTreeChecks.Run();
+    return 0;
+}
+
+if (args is ["--agent-mcp", var mcpAgent, var mcpCli, var mcpPid, ..])
+{
+    string? Option(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    await AgentMcpChecks.Run(mcpAgent, mcpCli, int.Parse(mcpPid), Option("--model"));
     return 0;
 }
 

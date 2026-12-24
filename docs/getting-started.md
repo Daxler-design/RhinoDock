@@ -6,6 +6,8 @@ Requirements: Rhino 8.31 or later, using .NET 8 (Windows or macOS).
 
 In Rhino, run `_PackageManager`, search for `rhdock`, and install it. Or build the package from source (see the [README](https://github.com/Daxler-design/RhinoDock/blob/main/README.md#build-from-source)), install the `.yak` file with Rhino's Yak CLI or drag it onto Rhino, and restart Rhino. Install only one copy: if you loaded an `.rhp` directly, remove that registration first.
 
+Restart Rhino after installation. At startup, rhDock enables local Rhino tools and registers them with supported agents. See [agent access and registration](agent.md#safety) for controls, including how to opt out of registration before restarting.
+
 ## First run
 
 1. Run `RhinoDock` in Rhino to open the panel.

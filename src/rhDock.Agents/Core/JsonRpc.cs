@@ -11,7 +11,7 @@ namespace rhDock.Agents;
 
 /// <summary>
 /// A child agent that speaks one JSON object per line on stdin and stdout (MonoCode's core/child.ts). Claude Code and Pi use it
-/// directly; <see cref="JsonRpc"/> adds JSON-RPC on top for Codex and ACP agents. Disposing it closes stdin, then kills the process tree after a grace period.
+/// directly; <see cref="JsonRpc"/> adds JSON-RPC on top for Codex and ACP agents. Disposing it closes stdin, then kills the process tree after a grace period (<see cref="AgentProcess.Stop"/>).
 /// </summary>
 internal sealed class JsonLines : IDisposable
 {
@@ -72,14 +72,11 @@ internal sealed class JsonLines : IDisposable
         Exited?.Invoke();
     }
 
-    // Closing stdin ends an agent as its own client would; the tree is killed only if it outlives the grace period.
-    // Killing at once (SIGSTOP, a scan of every process, SIGKILL) preceded each reported Rhino exit on a Claude Code restart.
+    // Closing stdin ends an agent as its own client would; its tree is killed after the grace period, or at once by AgentProcess.StopAll.
     public void Dispose()
     {
         disposed = true;
-        try { process.StandardInput.Close(); }
-        catch (Exception ex) when (ex is System.IO.IOException or ObjectDisposedException or InvalidOperationException) { }
-        _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ => AgentProcess.Kill(process), TaskScheduler.Default);
+        AgentProcess.Stop(process);
     }
 }
 

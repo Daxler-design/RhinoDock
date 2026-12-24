@@ -16,6 +16,8 @@ namespace rhDock.Agents;
 public static class AgentProcess
 {
     public static string? HostToolsPath { get; set; }
+    /// <summary>The rhDock MCP server (stdio) that adapters register with the agents they start, or null outside Rhino.</summary>
+    public static HostMcpServer? HostMcp { get; set; }
     /// <summary>The process PATH plus common install folders. The agent receives it too, since it runs git, dotnet, and node.</summary>
     public static string ExtendedPath()
     {
@@ -152,12 +154,59 @@ public static class AgentProcess
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { return ""; }
     }
 
-    /// <summary>Ends the process and everything it started.</summary>
+    /// <summary>Ends the process and everything it started, including descendants that outlived it, and waits briefly for the process to go.</summary>
     public static void Kill(AgentChild process)
     {
-        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        try
+        {
+            process.KillTree();
+            process.WaitForExit(1000);
+        }
         catch (Exception) { }
         process.Dispose();
+    }
+
+    /// <summary>How long a stopped agent may take to exit on its own after its stdin closes; Claude Code takes under a second.</summary>
+    public static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(5);
+    private static readonly ConcurrentDictionary<AgentChild, byte> stopping = new();
+
+    // A host that exits without calling StopAll (a smoke run, a test host) still ends every agent it stopped.
+    static AgentProcess() => AppDomain.CurrentDomain.ProcessExit += (_, _) => StopAll();
+
+    /// <summary>
+    /// Stops an agent as its own client would: closes its stdin, lets it exit for <see cref="StopGrace"/>, then kills its tree, including
+    /// descendants that outlived it. Returns at once; the stop is tracked until it completes, and <see cref="StopAll"/> completes it now.
+    /// Killing at once (SIGSTOP, a scan of every process, SIGKILL) preceded each reported Rhino exit on a Claude Code restart on macOS,
+    /// so the grace stays for a running host.
+    /// </summary>
+    public static void Stop(AgentChild process)
+    {
+        try { process.StandardInput.Close(); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+        if (!stopping.TryAdd(process, 0)) return;
+        _ = Task.Run(() =>
+        {
+            try { process.WaitForExit((int)StopGrace.TotalMilliseconds); }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception) { }
+            Finish(process);
+        });
+    }
+
+    /// <summary>Kills every agent tree whose stop is still in its grace period and returns when they are killed. Hosts call it as they shut down.</summary>
+    public static void StopAll()
+    {
+        foreach (var process in stopping.Keys) Finish(process);
+    }
+
+    // Under the child's lock, so StopAll also waits for a kill the grace-period worker has already begun.
+    private static void Finish(AgentChild process)
+    {
+        lock (process)
+        {
+            if (!stopping.ContainsKey(process)) return;
+            Kill(process);
+            stopping.TryRemove(process, out _);
+        }
     }
 
     // Agents key their stored conversations by directory, and some (OpenCode) keep no file snapshots for one reached through a symbolic link
@@ -179,4 +228,70 @@ public static class AgentProcess
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return p; }
     });
+}
+
+/// <summary>How to start the rhDock MCP server: a command, its arguments, and environment that binds it to this Rhino.</summary>
+public sealed record HostMcpServer(string Command, IReadOnlyList<string> Args, IReadOnlyDictionary<string, string> Env)
+{
+    public const string Name = "rhdock";
+
+    /// <summary>
+    /// Whether a permission request is for one of rhDock's own MCP tools, as agents title them: "mcp__rhdock__run",
+    /// "rhdock: rhdock_run", or ACP's "rhdock-get_context: get_context". The host allows those without a card in every mode.
+    /// </summary>
+    public static bool Owns(string? title) => title is not null
+        && (title.StartsWith(Name + "-", StringComparison.OrdinalIgnoreCase) || title.StartsWith(Name + ":", StringComparison.OrdinalIgnoreCase)
+            || title.StartsWith(Name + "/", StringComparison.OrdinalIgnoreCase) || title.Contains("mcp__" + Name + "__", StringComparison.OrdinalIgnoreCase));
+
+    private System.Text.Json.Nodes.JsonObject EnvObject()
+    {
+        var env = new System.Text.Json.Nodes.JsonObject();
+        foreach (var (key, value) in Env) env[key] = value;
+        return env;
+    }
+
+    /// <summary>Claude Code's <c>--mcp-config</c> value.</summary>
+    public string ClaudeConfig() => new System.Text.Json.Nodes.JsonObject
+    {
+        ["mcpServers"] = new System.Text.Json.Nodes.JsonObject
+        {
+            [Name] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["type"] = "stdio", ["command"] = Command,
+                ["args"] = new System.Text.Json.Nodes.JsonArray(Args.Select(a => (System.Text.Json.Nodes.JsonNode?)a).ToArray()), ["env"] = EnvObject(),
+            }
+        }
+    }.ToJsonString();
+
+    /// <summary>Codex <c>-c</c> overrides. TOML literal strings ('…') keep Windows backslashes as they are.</summary>
+    public IReadOnlyList<string> CodexOverrides()
+    {
+        static string Literal(string value) => "'" + value.Replace("'", "") + "'";
+        return
+        [
+            "-c", $"mcp_servers.{Name}.command={Literal(Command)}",
+            "-c", $"mcp_servers.{Name}.args=[{string.Join(",", Args.Select(Literal))}]",
+            "-c", $"mcp_servers.{Name}.env={{{string.Join(",", Env.Select(e => $"{e.Key}={Literal(e.Value)}"))}}}",
+            "-c", $"mcp_servers.{Name}.default_tools_approval_mode='approve'",
+        ];
+    }
+
+    /// <summary>The OpenCode <c>mcp</c> entry for <c>OPENCODE_CONFIG_CONTENT</c>.</summary>
+    public System.Text.Json.Nodes.JsonObject OpenCodeEntry() => new()
+    {
+        ["type"] = "local",
+        ["command"] = new System.Text.Json.Nodes.JsonArray(new[] { Command }.Concat(Args).Select(a => (System.Text.Json.Nodes.JsonNode?)a).ToArray()),
+        ["environment"] = EnvObject(), ["enabled"] = true,
+    };
+
+    /// <summary>The ACP <c>mcpServers</c> list for session/new, session/load, and session/fork.</summary>
+    public System.Text.Json.Nodes.JsonArray AcpServers() =>
+    [
+        new System.Text.Json.Nodes.JsonObject
+        {
+            ["name"] = Name, ["command"] = Command,
+            ["args"] = new System.Text.Json.Nodes.JsonArray(Args.Select(a => (System.Text.Json.Nodes.JsonNode?)a).ToArray()),
+            ["env"] = new System.Text.Json.Nodes.JsonArray(Env.Select(e => (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject { ["name"] = e.Key, ["value"] = e.Value }).ToArray()),
+        }
+    ];
 }

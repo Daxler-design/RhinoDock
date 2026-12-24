@@ -59,4 +59,6 @@ The host persists enum inputs as names rather than retaining Script-owned enum i
 
 ## Analysis colors
 
+For per-item colors, pair a geometry output such as `Circles` with a `List<Color>` output named `CirclesColors`. Match colors by index, including null items. Preview Style overrides take precedence in the viewport. Bake assigns each supplied color to its object. Preview and Bake also accept `Arc`, `Circle`, `Rectangle3d`, `Box` and `BoundingBox`.
+
 Return a Mesh with one VertexColors entry per vertex to supply analysis colors. Default Preview fill uses those colors; users can override fill and edges independently. Preview edits operate on host-owned copies and do not modify the returned mesh.

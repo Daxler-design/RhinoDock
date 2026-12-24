@@ -38,12 +38,32 @@ internal static class HostAccessChecks
             Check(boundLayout.Groups[0].PreviewOff == true && boundLayout.Groups[0].Ports.SequenceEqual(new[] { "values", "factor" })
                 && boundLayout.Ungrouped.SequenceEqual(new[] { "enabled" }), "Layout binding lost group Preview or Port order.");
             Console.WriteLine("PASS: actual tool discovery, JSON schema/null binding, required inputs, and execution-time target validation.");
+            var gate = new ExecutionGate(TimeSpan.FromMilliseconds(50));
+            var held = await gate.EnterAsync("run_command", TimeSpan.FromSeconds(5), _ => Task.FromResult<string?>(null), default);
+            Check(gate.Holder == "run_command", "The execution gate lost its holder.");
+            var clock = Stopwatch.StartNew();
+            try { await gate.EnterAsync("get_context", TimeSpan.FromMilliseconds(300), _ => Task.FromResult<string?>(null), default); throw new Exception("A held gate admitted a second call."); }
+            catch (InvalidOperationException ex) { Check(ex.Message.StartsWith("Rhino is busy: run_command has been running for", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(3), "The bounded wait did not report the busy holder: " + ex.Message); }
+            clock.Restart();
+            try
+            {
+                await gate.EnterAsync("get_context", TimeSpan.FromMinutes(5), _ => Task.FromResult<string?>("Rhino is waiting for input in command 'RhinoDockMirror'. Answer it in Rhino or call cancel_command, then try again."), default);
+                throw new Exception("A gate held by a waiting command admitted a second call.");
+            }
+            catch (InvalidOperationException ex) { Check(ex.Message.Contains("waiting for input in command 'RhinoDockMirror'", StringComparison.Ordinal) && ex.Message.Contains("cancel_command", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(3), "A command waiting for input did not end the wait with its name: " + ex.Message); }
+            held.Dispose(); held.Dispose();
+            Check(gate.Holder is null, "Releasing the gate kept its holder.");
+            using (await gate.EnterAsync("rhdock_state", TimeSpan.FromSeconds(1), _ => Task.FromResult<string?>(null), default))
+            {
+                try { await gate.EnterAsync("rhdock_run", TimeSpan.FromMilliseconds(150), _ => Task.FromResult<string?>(null), default); throw new Exception("A repeated release admitted two calls."); }
+                catch (InvalidOperationException ex) { Check(ex.Message.Contains("rhdock_state", StringComparison.Ordinal), "The busy message named the wrong holder: " + ex.Message); }
+            }
+            Console.WriteLine("PASS: the execution gate bounds waits, names the busy tool or the command waiting for input, and releases once.");
             var executions = 0;
-            var arguments = JsonSerializer.SerializeToElement(new { value = 3 });
             using var connection = new HostConnection(folder, async (request, ct) =>
             {
-                if (request.Method == "status") return "{\"target\":\"fixture\"}";
-                if (request.Method == "call") { request.CheckTarget("fixture"); Interlocked.Increment(ref executions); }
+                if (request.Method == "status") return "{\"pid\":1}";
+                if (request.Method == "call") Interlocked.Increment(ref executions);
                 await Task.Delay(25, ct);
                 if (request.Name == "fails") throw new InvalidOperationException("Fixture failure");
                 if (request.Name == "image") return "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgo=\"},{\"type\":\"text\",\"text\":\"camera metadata\"}]}";
@@ -55,92 +75,124 @@ internal static class HostAccessChecks
             Task<HttpResponseMessage> Post(HostRequest request) => client.PostAsync("", new StringContent(JsonSerializer.Serialize(request, HostConnection.Json), Encoding.UTF8, "application/json"));
             using (var denied = await new HttpClient(new HttpClientHandler { UseProxy = false }).PostAsync(connection.Endpoint, new StringContent("{}"))) Check(denied.StatusCode == HttpStatusCode.Forbidden, "Missing authorization was accepted.");
             client.DefaultRequestHeaders.Add("Origin", "http://localhost");
-            using (var denied = await Post(new("tools", Arguments: arguments))) Check(denied.StatusCode == HttpStatusCode.Forbidden, "Browser-origin request was accepted.");
+            using (var denied = await Post(new("tools", Arguments: JsonSerializer.SerializeToElement(new { })))) Check(denied.StatusCode == HttpStatusCode.Forbidden, "Browser-origin request was accepted.");
             client.DefaultRequestHeaders.Remove("Origin");
-            var id = Guid.NewGuid().ToString();
-            var duplicate = new HostRequest("call", "mutate", arguments, id, Target: "fixture");
-            var replies = await Task.WhenAll(Post(duplicate), Post(duplicate));
-            foreach (var reply in replies) { Check(reply.IsSuccessStatusCode, "Repeated identical call failed."); reply.Dispose(); }
-            using (var formatted = await Post(duplicate with { Id = Guid.Parse(id).ToString("N").ToUpperInvariant() })) Check(formatted.IsSuccessStatusCode, "A UUID spelling change lost deduplication.");
-            Check(executions == 1, "An identical mutation ran twice.");
-            using (var changed = await Post(duplicate with { Name = "other" })) Check(changed.StatusCode == HttpStatusCode.BadRequest, "A reused request ID accepted different arguments.");
-            Check(executions == 1, "A conflicting request ID executed a mutation.");
-            var failure = duplicate with { Name = "fails", Id = Guid.NewGuid().ToString() };
-            using (var failed = await Post(failure)) Check(!failed.IsSuccessStatusCode, "Thrown tool failure was reported as success.");
-            using (var failedAgain = await Post(failure)) Check(!failedAgain.IsSuccessStatusCode, "Cached failure was not preserved.");
-            Check(executions == 2, "A failed mutation was re-executed on retry.");
-            for (var i = 0; i < 300; i++)
-            {
-                using var response = await Post(new("call", "mutate", arguments, Guid.NewGuid().ToString(), Target: "fixture"));
-                Check(response.IsSuccessStatusCode, "Connection stopped accepting new calls before 300 requests.");
-            }
-            using (var retry = await Post(duplicate)) Check(retry.IsSuccessStatusCode, "Old result was lost after 300 calls.");
-            Check(executions == 302, "An old mutation was executed twice after the former call cap.");
-            using (var mismatch = await Post(duplicate with { Name = "different" })) Check(!mismatch.IsSuccessStatusCode, "Old request id accepted different arguments.");
-            using (var retry = await Post(failure)) Check(!retry.IsSuccessStatusCode, "Old failure was lost after 300 calls.");
-            Check(executions == 302, "An old failure was executed twice.");
-            Console.WriteLine("PASS: loopback authorization, browser-origin rejection, and at-most-once mutation/failure retries.");
+            var arguments = JsonSerializer.SerializeToElement(new { value = 3 });
+            using (var ok = await Post(new("call", "mutate", arguments))) Check(ok.IsSuccessStatusCode, "A plain call without id or target failed.");
+            using (var failed = await Post(new("call", "fails", arguments)))
+                Check(failed.StatusCode == HttpStatusCode.BadRequest && (await failed.Content.ReadAsStringAsync()).Contains("Fixture failure"), "A tool failure lost its message.");
+            Check(executions == 2, "Calls did not run exactly once each.");
+            Console.WriteLine("PASS: loopback authorization, browser-origin rejection, plain calls, and failure messages.");
 
-            var info = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            info.Environment["DOTNET_ROLL_FORWARD"] = "Major";
-            foreach (var arg in new[] { Path.GetFullPath(cli), "--connection", connection.FilePath, "call", "image", "--args", "{}" }) info.ArgumentList.Add(arg);
-            using (var process = Process.Start(info)!)
-            {
-                var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
-                await process.WaitForExitAsync();
-                Check(process.ExitCode == 0, "CLI request failed: " + await error);
-                using var result = JsonDocument.Parse(await output);
-                var content = result.RootElement.GetProperty("content");
-                var image = content[0].GetProperty("path").GetString()!;
-                Check(Path.IsPathFullyQualified(image) && File.ReadAllBytes(image).SequenceEqual(Convert.FromBase64String("iVBORw0KGgo=")), "CLI lost the image bytes.");
-                Check(!content[0].TryGetProperty("data", out _) && content[1].GetProperty("text").GetString() == "camera metadata", "CLI lost mixed image/text metadata.");
-                Check(result.RootElement.TryGetProperty("requestId", out _), "CLI did not return its retry ID.");
-            }
-            Console.WriteLine("PASS: real CLI round trip preserves image bytes, metadata, absolute artifact paths, and request IDs.");
-
-            async Task<(int Exit, string Output, string Error)> Cli(params string[] command)
+            async Task<(int Exit, string Output, string Error)> Cli(IReadOnlyDictionary<string, string>? env, params string[] command)
             {
                 var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
                 start.Environment["DOTNET_ROLL_FORWARD"] = "Major";
+                start.Environment.Remove("RHDOCK_PID");
+                foreach (var (key, value) in env ?? new Dictionary<string, string>()) start.Environment[key] = value;
                 start.ArgumentList.Add(Path.GetFullPath(cli));
                 foreach (var arg in command) start.ArgumentList.Add(arg);
                 using var child = Process.Start(start)!;
                 var output = child.StandardOutput.ReadToEndAsync();
                 var error = child.StandardError.ReadToEndAsync();
-                try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+                try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
                 finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
                 return (child.ExitCode, await output, await error);
             }
-            var instanceDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "rhDock", "host-tools", "connections");
-            using (var instance = new HostConnection(instanceDirectory, (request, _) =>
+
+            var round = await Cli(null, "--connection", connection.FilePath, "call", "image");
+            Check(round.Exit == 0, "CLI request failed: " + round.Error);
+            using (var result = JsonDocument.Parse(round.Output))
             {
-                if (request.Method == "status") return Task.FromResult(JsonSerializer.Serialize(new { pid = Environment.ProcessId, target = "current-document" }));
-                if (request.Method == "call") request.CheckTarget("current-document");
-                return Task.FromResult(JsonSerializer.Serialize(new { source = request.Source, content = Array.Empty<object>() }));
-            }, publishInstance: true))
-            {
-                var selectedPid = Environment.ProcessId.ToString();
-                var discovered = await Cli("instances");
-                Check(discovered.Exit == 0, "Instance discovery failed: " + discovered.Error);
-                using var list = JsonDocument.Parse(discovered.Output);
-                Check(list.RootElement.GetProperty("instances").EnumerateArray().Any(i => i.GetProperty("pid").GetInt32() == Environment.ProcessId), "Live instance was not discovered.");
-                Check(!discovered.Output.Contains("token", StringComparison.Ordinal), "Discovery exposed a credential.");
-                var status = await Cli("--pid", selectedPid, "status");
-                Check(status.Exit == 0 && status.Output.Contains("current-document", StringComparison.Ordinal), "PID status failed: " + status.Error);
-                var call = await Cli("--pid", selectedPid, "call", "mutate", "--source", "fixture-chat");
-                Check(call.Exit == 0 && call.Output.Contains("fixture-chat", StringComparison.Ordinal), "PID call lost target or source: " + call.Error);
-                var stale = await Cli("--pid", selectedPid, "call", "mutate", "--target", "old-document");
-                Check(stale.Exit != 0, "Explicit stale target was accepted.");
-                var saved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(instance.FilePath))!;
-                saved["started"] = 0L;
-                File.WriteAllText(instance.FilePath, saved.ToJsonString());
-                var reused = await Cli("--pid", selectedPid, "status");
-                Check(reused.Exit != 0 && reused.Error.Contains("PID was reused", StringComparison.Ordinal), "A stale PID descriptor was accepted.");
-                instance.Dispose();
-                var revoked = await Cli("--pid", selectedPid, "status");
-                Check(revoked.Exit != 0, "Disabled instance remained available through its PID.");
+                var content = result.RootElement.GetProperty("content");
+                var image = content[0].GetProperty("path").GetString()!;
+                Check(Path.IsPathFullyQualified(image) && File.ReadAllBytes(image).SequenceEqual(Convert.FromBase64String("iVBORw0KGgo=")), "CLI lost the image bytes.");
+                Check(!content[0].TryGetProperty("data", out _) && content[1].GetProperty("text").GetString() == "camera metadata", "CLI lost mixed image/text metadata.");
             }
-            Console.WriteLine("PASS: real CLI instance discovery, PID routing, automatic/explicit targets, source labels, PID reuse rejection and revocation.");
+            Console.WriteLine("PASS: CLI round trip writes images to files and keeps their metadata.");
+
+            var instanceDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "rhDock", "host-tools", "connections");
+            var catalog = JsonSerializer.Serialize(new
+            {
+                tools = new object[] { new { name = "image", description = "Fixture image", inputSchema = new { type = "object" }, annotations = new { readOnlyHint = true } } },
+                resources = new object[] { new { uri = "rhino://fixture", name = "fixture" } },
+                resourceTemplates = Array.Empty<object>(),
+            });
+            using (var instance = new HostConnection(instanceDirectory, (request, _) => Task.FromResult(request.Method switch
+            {
+                "status" => JsonSerializer.Serialize(new { pid = Environment.ProcessId, document = 1 }),
+                "catalog" => catalog,
+                "resource" => JsonSerializer.Serialize(new { contents = new[] { new { uri = request.Name, text = "fixture resource" } } }),
+                _ when request.Name == "image" => "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}]}",
+                _ when request.Name == "fails" => throw new InvalidOperationException("Fixture failure"),
+                _ => JsonSerializer.Serialize(new { source = request.Source, content = new[] { new { type = "text", text = "source=" + request.Source } } }),
+            }), publishInstance: true))
+            {
+                var pid = new Dictionary<string, string> { ["RHDOCK_PID"] = Environment.ProcessId.ToString() };
+                var discovered = await Cli(null, "instances");
+                Check(discovered.Exit == 0 && discovered.Output.Contains($"\"pid\": {Environment.ProcessId}", StringComparison.Ordinal), "Live instance was not discovered: " + discovered.Output + discovered.Error);
+                Check(!discovered.Output.Contains("token", StringComparison.Ordinal), "Discovery exposed a credential.");
+                var plain = await Cli(pid, "call", "mutate", "--source", "fixture-chat");
+                Check(plain.Exit == 0 && plain.Output.Contains("source=fixture-chat", StringComparison.Ordinal), "Call without --pid lost the instance or source: " + plain.Error);
+                var legacy = await Cli(null, "--pid", Environment.ProcessId.ToString(), "call", "mutate", "--target", "old", "--request-id", Guid.NewGuid().ToString());
+                Check(legacy.Exit == 0, "Older --pid/--target/--request-id commands stopped working: " + legacy.Error);
+                Console.WriteLine("PASS: CLI finds the instance without --pid, keeps source labels, and accepts older flags.");
+
+                // The MCP server, as an agent starts it.
+                var start = new ProcessStartInfo("dotnet") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                start.Environment["DOTNET_ROLL_FORWARD"] = "Major";
+                start.Environment["RHDOCK_PID"] = Environment.ProcessId.ToString();
+                start.Environment["RHDOCK_SOURCE"] = "mcp-chat";
+                start.ArgumentList.Add(Path.GetFullPath(cli));
+                start.ArgumentList.Add("mcp");
+                using var server = Process.Start(start)!;
+                _ = server.StandardError.ReadToEndAsync();
+                var nextId = 0;
+                async Task<JsonElement> Rpc(string method, object? parameters = null)
+                {
+                    var id = ++nextId;
+                    await server.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { jsonrpc = "2.0", id, method, @params = parameters }));
+                    await server.StandardInput.FlushAsync();
+                    while (true)
+                    {
+                        var line = await server.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)) ?? throw new Exception("MCP server closed its output.");
+                        var reply = JsonSerializer.Deserialize<JsonElement>(line);
+                        if (reply.TryGetProperty("id", out var got) && got.GetInt32() == id) return reply;
+                    }
+                }
+                try
+                {
+                    var init = await Rpc("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "smoke", version = "1" } });
+                    Check(init.GetProperty("result").GetProperty("protocolVersion").GetString() == "2025-06-18"
+                        && init.GetProperty("result").GetProperty("instructions").GetString()!.Contains("rhdock_state"), "MCP initialize lost version or instructions.");
+                    await server.StandardInput.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+                    var tools = (await Rpc("tools/list")).GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToArray();
+                    Check(tools.Contains("image") && tools.Contains("rhdock_instances") && tools.Contains("rhdock_guide"), "MCP tools/list lost the Rhino catalog: " + string.Join(",", tools));
+                    var guide = (await Rpc("tools/call", new { name = "rhdock_guide", arguments = new { } })).GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+                    Check(guide.Contains("## Script contract") && guide.Contains("Item Colors") && guide.Contains("rhdock_open_repository")
+                        && guide.Contains("ref bool Done") && guide.Contains("ComponentIndex"), "rhdock_guide lost the guide.");
+                    var guideResource = (await Rpc("resources/read", new { uri = "rhdock://guide" })).GetProperty("result").GetProperty("contents")[0].GetProperty("text").GetString();
+                    Check(guideResource == guide, "The rhdock://guide resource differs from rhdock_guide.");
+                    Check(init.GetProperty("result").GetProperty("instructions").GetString()!.Contains("rhdock_guide"), "MCP instructions do not point to rhdock_guide.");
+                    var picture = (await Rpc("tools/call", new { name = "image", arguments = new { } })).GetProperty("result").GetProperty("content")[0];
+                    Check(picture.GetProperty("type").GetString() == "image" && picture.GetProperty("data").GetString() == "iVBORw0KGgo=", "MCP did not return the image natively.");
+                    var sourced = (await Rpc("tools/call", new { name = "mutate", arguments = new { value = 1 } })).GetProperty("result");
+                    Check(sourced.GetProperty("content")[0].GetProperty("text").GetString() == "source=mcp-chat", "MCP lost RHDOCK_SOURCE.");
+                    var failed = (await Rpc("tools/call", new { name = "fails", arguments = new { } })).GetProperty("result");
+                    Check(failed.GetProperty("isError").GetBoolean() && failed.GetProperty("content")[0].GetProperty("text").GetString() == "Fixture failure", "MCP lost a tool failure.");
+                    var read = (await Rpc("resources/read", new { uri = "rhino://fixture" })).GetProperty("result").GetProperty("contents")[0];
+                    Check(read.GetProperty("text").GetString() == "fixture resource", "MCP resources/read failed.");
+                    var listed = (await Rpc("tools/call", new { name = "rhdock_instances", arguments = new { } })).GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+                    Check(listed.Contains("\"current\":true"), "rhdock_instances did not mark the bound instance: " + listed);
+                    Check((await Rpc("ping")).TryGetProperty("result", out _), "MCP ping failed.");
+                }
+                finally { server.StandardInput.Close(); if (!server.WaitForExit(5000)) server.Kill(true); }
+                Console.WriteLine("PASS: MCP server initialize, catalog, guide, native images, errors, resources, instances and ping against a live endpoint.");
+
+                instance.Dispose();
+                var revoked = await Cli(null, "--pid", Environment.ProcessId.ToString(), "status");
+                Check(revoked.Exit != 0, "Disabled instance remained available.");
+            }
 
             using var other = new HostConnection(folder, (_, _) => Task.FromResult("{}"));
             using (var crossChat = await client.PostAsync(other.Endpoint, new StringContent("{}"))) Check(crossChat.StatusCode == HttpStatusCode.Forbidden, "A different capability's credential was accepted.");
@@ -164,40 +216,6 @@ internal static class HostAccessChecks
                 Check(!owner.Host.HostConnected, "Shutdown retained an instance grant.");
             }
             Console.WriteLine("PASS: instance access shared across chats and permission modes; harness disposal preserves access; switch revokes it globally.");
-
-            var target = "document-a";
-            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var targetedExecutions = 0;
-            using (var targeted = new HostConnection(folder, async (request, ct) =>
-            {
-                request.CheckTarget(target);
-                entered.TrySetResult();
-                await resume.Task.WaitAsync(ct);
-                request.CheckTarget(target);
-                Interlocked.Increment(ref targetedExecutions);
-                return "{}";
-            }))
-            {
-                using var credential = JsonDocument.Parse(File.ReadAllText(targeted.FilePath));
-                using var caller = new HttpClient(new HttpClientHandler { UseProxy = false });
-                caller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential.RootElement.GetProperty("token").GetString());
-                var request = new HostRequest("call", "mutate", arguments, Guid.NewGuid().ToString(), Target: target);
-                Task<HttpResponseMessage> Send(HostRequest value) => caller.PostAsync(targeted.Endpoint,
-                    new StringContent(JsonSerializer.Serialize(value, HostConnection.Json), Encoding.UTF8, "application/json"));
-                var queued = Send(request);
-                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                target = "document-b";
-                resume.SetResult();
-                using (var stale = await queued) Check(!stale.IsSuccessStatusCode, "Queued work crossed documents.");
-                using (var retry = await Send(request)) Check(!retry.IsSuccessStatusCode, "Retry lost the rejected target outcome.");
-                using (var missingTarget = await Send(request with { Id = Guid.NewGuid().ToString(), Target = null }))
-                    Check(!missingTarget.IsSuccessStatusCode, "An unbound call was accepted.");
-                using (var fresh = await Send(request with { Id = Guid.NewGuid().ToString(), Target = target }))
-                    Check(fresh.IsSuccessStatusCode, "New document required reconnecting.");
-                Check(targetedExecutions == 1 && targeted.Connected, "Target change revoked the grant or executed stale work.");
-            }
-            Console.WriteLine("PASS: missing/stale targets and queued cross-document calls rejected; fresh work uses the same grant.");
 
             var cardHost = AgentHost.Current;
             var source = JsonSerializer.SerializeToElement(cardHost.Snapshot()).GetProperty("viewId").GetString();
@@ -227,17 +245,13 @@ internal static class HostAccessChecks
                     using var credential = JsonDocument.Parse(File.ReadAllText(grant!.FilePath));
                     host.Prompt(folder, "hold", [("selection", "chosen objects")], [], []);
                     await Until(() => fake.Holding);
-                    Check(fake.LastPrompt!.Context.Any(c => c.Name == "host-tools") && fake.LastPrompt.Context.Any(c => c.Name == "selection"), "The shared prompt path lost connection instructions or user context.");
+                    Check(fake.LastPrompt!.Context.Select(c => c.Name).SequenceEqual(["selection"]), "The prompt carried context the user did not add.");
                     Check(!fake.LastPrompt.Tagged().Contains(credential.RootElement.GetProperty("token").GetString()!, StringComparison.Ordinal), "A credential leaked into model context.");
-                    host.Prompt(folder, "queued after disconnect", [], [], []);
-                    host.ToggleHostConnection();
                     fake.Finish.TrySetResult(new TurnResult("end_turn", null));
-                    await Until(() => fake.LastPrompt?.Text == "queued after disconnect");
-                    Check(!fake.LastPrompt!.Context.Any(c => c.Name == "host-tools"), "A queued message retained revoked connection instructions.");
                 }
                 finally { host.Stop(); AgentHost.RevokeHostConnections(); AgentHost.CreateHostConnection = null; }
             }
-            Console.WriteLine("PASS: shared harness prompts receive discovery without tokens; queued prompts respect disconnect.");
+            Console.WriteLine("PASS: prompts carry only the context the user added; no hidden instructions or credentials.");
 
             object? Parse(string type, PortAccess access, string json) => HostInput.Parse(type, access, JsonSerializer.Deserialize<JsonElement>(json));
             Check(Parse("System.Double", PortAccess.Item, "1") is double d && d == 1, "JSON integer did not fit a double Port.");

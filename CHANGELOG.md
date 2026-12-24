@@ -2,6 +2,13 @@
 
 User-visible changes. Newest first.
 
+## 0.6.12 - 2026-12-24
+
+- Rhino tools now start enabled for the whole instance. The Agent tab can disable access until restart. See [permissions and automatic MCP registration](docs/agent.md#safety).
+- Agents can open a repository, read the bundled Script guide, select a Rhino instance and receive viewport images through MCP. Check state before retrying a write because repeated requests can apply twice.
+- Pair geometry with Item Colors for Preview and Bake. Colored meshes hide wires by default. Arc, Circle, Rectangle3d, Box and BoundingBox outputs now support Preview and Bake.
+- Codex falls back to an available default model when the configured one is unavailable.
+
 ## 0.6.11 - 2026-10-30
 
 ### Added

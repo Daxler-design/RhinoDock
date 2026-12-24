@@ -295,9 +295,8 @@ internal static class SingleScriptSessionChecks
             Check(File.Exists(Path.Combine(folder, "Components", "MyComponent.cs")),
                 "New includes a discoverable starter Script");
             Check(File.ReadAllText(Path.Combine(folder, "Components", "CurveSmoothingComponent.cs")).Contains("ref bool Done")
-                && File.ReadAllText(Path.Combine(folder, "AGENTS.md")).Contains("ref bool Done")
-                && File.ReadAllText(Path.Combine(folder, "AGENTS.md")).Contains("ComponentIndex"),
-                "New includes the Solver Script example and guidance for Solver Scripts and Sub-objects");
+                && File.ReadAllText(Path.Combine(folder, "AGENTS.md")).Contains("rhdock_guide"),
+                "New includes the Solver Script example and points agents to the rhDock guide for the Script contract");
             try { WorkingRepositoryTemplate.Create(folder); throw new Exception("New overwrote an existing repository"); }
             catch (IOException) { }
             Check(File.Exists(Path.Combine(folder, "Components", "MyComponent.cs")),

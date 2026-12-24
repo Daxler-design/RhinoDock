@@ -12,7 +12,7 @@ Capabilities vary by agent, and RhinoDock hides controls an agent does not suppo
 
 - **Context.** The active Script can be attached to a prompt, along with files and images.
 - **Streaming.** Replies stream as Markdown. Similar tool activity is grouped into collapsible Trace rows; active and failed work stays visible. Expand rows to inspect diffs, commands, output, and images.
-- **Permissions.** Each request asks to *Allow once*, *Always allow*, or *Reject*. Reading is automatic; edits and commands follow the permission mode you choose.
+- **Permissions.** Supported agents can ask you to *Allow once*, *Always allow*, or *Reject* file edits and commands. Rhino tools have separate access controls below.
 - **Plans.** A plan from plan mode appears as a proposal. Build it with or without asking first, or reply to refine it.
 - **Questions.** The agent can ask you multiple-choice or free-text questions.
 - **Steering.** Press Enter during a turn to add a message after the current tool call; Cmd/Ctrl+Enter queues it for after the turn.
@@ -27,32 +27,27 @@ Conversations continue in the background while you use another one or the Script
 
 ## Safety
 
-An agent can edit files and run commands with your permissions. Read the [security guidance](https://github.com/Daxler-design/RhinoDock/blob/main/SECURITY.md). Agent settings, saved permissions, and MCP servers belong to the agent's own configuration; RhinoDock shows MCP calls as tool rows but does not manage them. Enable rhDockConnect explicitly when you want the agent to control Rhino; see below.
+Rhino enables rhDock tools at startup. Authenticated clients running as your user can read and modify the active document. This access is shared across chats and survives panel closure and document changes. Rhino tools can run without a separate approval prompt, including in Plan mode.
 
-## Rhino access with rhDockConnect
+To disable access for all clients of this Rhino instance, click **X** beside **rhDock · Instance connected** in the Agent tab. Choose **rhDockConnect** from the slash menu to reconnect. Restarting Rhino enables access again.
 
-Choose rhDockConnect from the slash menu, or submit `/rhdock-connect`, to enable access for the whole Rhino instance. All chats, harnesses and external CLI clients running as the same user can use that instance. Disabling it from any Connected row revokes every client. Access survives chat/harness disposal, panel closure and document/repository changes; it ends when disabled or Rhino exits, and starts disabled after restart.
+The agent can also edit files and run commands under your account. Check its permission settings and the [security guidance](https://github.com/Daxler-design/RhinoDock/blob/main/SECURITY.md).
 
-The switch enables both read and write tools. Harness permission modes remain with the harness; the bridge has no second approval card and does not enforce a harness's Plan mode against direct write requests. Calls remain authenticated and validate their document/repository target before execution. A stale queued request is rejected instead of operating on the newly active document.
+## Use an external agent
 
-For an external Windows terminal:
+At startup, rhDock adds a missing `rhdock` MCP entry for installed Claude Code, Codex, OpenCode and Pi clients. Set `RHDOCK_NO_AUTO_INSTALL=1` before starting Rhino to skip automatic registration. This leaves existing entries and Rhino access in place.
+
+1. Start Rhino once after installation. Restart your agent so it can discover the server.
+2. Ask it to "Read rhdock_guide and report the current Rhino document and Script without making changes." If several instances are open, use `rhdock_instances` to choose the right one. A tool that needs Rhino can start it.
+3. Check the active document before making changes. If a write times out, inspect the result before retrying. Repeating the call can apply it twice.
+
+If the server is missing, run the launcher for your client, then restart the client. For example, to register Codex on Windows:
 
 ```powershell
-$rhdock = "$env:LOCALAPPDATA\rhDock\host-tools\bin\rhdock.cmd"
-& $rhdock instances
-& $rhdock --pid RHINO_PID status
-& $rhdock --pid RHINO_PID tools
-& $rhdock --pid RHINO_PID describe get_context
-& $rhdock --pid RHINO_PID call get_context
+& "$env:LOCALAPPDATA\rhDock\host-tools\bin\rhdock.cmd" install codex
 ```
 
-Replace RHINO_PID with the intended enabled instance. The launcher is written when the plugin loads; global PATH is unchanged. The CLI verifies process start time so an old descriptor cannot silently select a reused PID. `status` returns document/repository details and an opaque target. For several commands on the same document, retain that target and pass `--target TARGET` on each call/resource. Inspect fresh state if it changes. Reuse the request ID, target and arguments after an uncertain mutation instead of issuing a replacement blindly.
-
-In-panel agents receive updated discovery instructions on each send/steer. External agents need the entry instructions once; [standalone Rhino access instructions](RHDOCK.md) can be attached without editing a main AGENTS.md. Optional `--source VIEW_ID` routes tool/image cards to an open conversation; source labels grant no authority. Every dispatched call records PID, source, request ID, tool and status in the host log.
-
-The CLI provides Script state, input/Run/Preview/layout operations and integrated Rhino/Grasshopper tools adapted from McNeel RhinoAI. No MCP configuration is installed; unrelated MCP servers remain managed by your harness.
-
-Where supported, the composer also exposes Claude Code Auto or Codex Auto-review. These are native review modes and differ from Allow all.
+On macOS, run `"$HOME/Library/Application Support/rhDock/host-tools/bin/rhdock" install codex`. Substitute `claude`, `opencode` or `pi` as needed. Other clients can run the launcher with `mcp` over stdio. See [standalone agent instructions](RHDOCK.md) for the CLI.
 
 ## Images and history
 
