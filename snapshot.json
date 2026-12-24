@@ -1,12 +1,12 @@
 {
   "version": "0.6.12",
-  "sourceCommit": "23a8dc44a90030b05105900b7baead61c66ba5af",
+  "sourceCommit": "d400b8037c74df5a2cfe8ee2478128ba9e5fd1f1",
   "snapshotDate": "2026-12-24",
   "sourceFiles": {
     ".editorconfig": "c1f069ba21a6798d67b2f4022dad92467c6c289309bc94691f1be552f7cd6ab7",
     ".gitattributes": "690e1421b1514345b119e08e5df01adc1ef523910001f1cda328aab4468c5cac",
     "THIRD-PARTY-NOTICES.md": "1d84b3d20b6b917c1e6ac583d735d4d59c0ab0bc5e5fc85cb5df3a5e1c0f5159",
-    "docs/RHDOCK.md": "cf1e34f43f15998dd374d1b600d0fc7655ca4540da6ffc78e48493858a099f26",
+    "docs/RHDOCK.md": "728c6e6f74db6cb1af9046b237a5dcc47642fecca43809d43883c1ba2017b898",
     "examples/ViewportSliderScript/Components/ViewportSliderScript.cs": "ccf2b33e6727d01e0562b27da83078ac0f1519597a5ee8ddafd348d791ac87ad",
     "examples/ViewportSliderScript/ViewportSliderScript.csproj": "12e1ae05fcce45cf3ab798ab21f66d6947561d9f90e35ebf1819d0bcbf085cd3",
     "examples/ViewportSliders/README.md": "42a093a8706726e322cea1dc4e5f7ad1200238ed0e6b505b0ee6b368b717fdfc",
@@ -233,7 +233,7 @@
     "src/rhDock.Rhino/SubObjectGeometry.cs": "fa34645ccb36569cc005ced4f9869b17b8f78e55777645f152234388ebc6567c",
     "src/rhDock.Rhino/WebInspector.cs": "b8be367b3e8514c056bbab95b389bda85c19af0751f0128d7105da0c98f1081d",
     "src/rhDock.Rhino/WebViewDiagnostics.cs": "d035e27a5083c8a8ef52fe191ef28f3f3217e82c86d3208e44dfbb388b3a2d05",
-    "src/rhDock.Rhino/rhDock.Rhino.csproj": "6865605c5343b2975c0058fc597e8d7b17bab169a5cfe80abc3cd0e4127c925c",
+    "src/rhDock.Rhino/rhDock.Rhino.csproj": "44eb78531758ea7ecd6c51956b0f9dbddbada7fd852815d067e314b3b9269aa5",
     "tools/package-yak.proj": "e4e91603186ea3b66c79174bd47e58be29aae1308c8a63f42cc041724ac1c614",
     "tools/smoke/AgentChecks.cs": "f51799d91fe393bceaf24594a821336b3d4224849a2f25cd4c842d427e858875",
     "tools/smoke/AgentHostChecks.cs": "b252a16d6e27c46716645aba38c87d0a75198e799236470652702d129720431d",
@@ -256,10 +256,9 @@
     "tools/smoke/SnapshotSenderChecks.cs": "19f9633479e4eeb6c0599f11560fb96fdad69d53e162e815a84dd45f5e8c1470",
     "tools/smoke/WindowsHandleChecks.cs": "b8cd718fe6ca816eeff409ba9d720a565a125f708776742b6d73858f403321ad",
     "tools/smoke/smoke.csproj": "6883c1d34d7a198d00a7320b60bd584a8f5925a18b4b04c12dbd59221caf9975",
-    "tools/yak/manifest.yml": "c482a6dbab2a25c8661cb51c9e39741151fef397f9191c7e6ec0b698d5624475"
+    "tools/yak/manifest.yml": "9514577d36241cb1a1a4b074e4aff6effe66526743758a123c1dae792f3b7a4c"
   },
   "publicAdaptations": [
-    "Release version 0.6.12 in the Rhino project and Yak manifest, with the public repository URL.",
     "Public guides, README, changelog, CI, security guidance and publication instructions are maintained separately."
   ],
   "excluded": [
